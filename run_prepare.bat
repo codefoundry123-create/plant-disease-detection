@@ -1,0 +1,1 @@
+@echo off\ncall .venv\\Scripts\\activate.bat\npython -m src.prepare_data --source data\\raw\\PlantVillage\npause\n

@@ -1,0 +1,25 @@
+# Python environment and cache
+.venv/
+__pycache__/
+*.py[cod]
+
+# Dataset
+data/raw/
+data/processed/*.csv
+
+# Trained model checkpoints
+models/*.pth
+
+# Generated results
+results/*
+!results/.gitkeep
+!results/cnn_report.txt
+!results/cnn_history.csv
+!results/cnn_confusion_matrix.png
+!results/mobilenetv2_report.txt
+!results/mobilenetv2_history.csv
+!results/mobilenetv2_confusion_matrix.png
+
+# Environment variables and secrets
+.env
+.streamlit/secrets.toml

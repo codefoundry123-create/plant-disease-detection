@@ -1,0 +1,1 @@
+@echo off\ncall .venv\\Scripts\\activate.bat\npython -m src.evaluate --model cnn\npython -m src.evaluate --model mobilenetv2\npause\n

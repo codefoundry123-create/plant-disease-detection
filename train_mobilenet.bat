@@ -1,0 +1,1 @@
+@echo off\ncall .venv\\Scripts\\activate.bat\npython -m src.train --model mobilenetv2 --epochs 5 --batch-size 8 --image-size 160\npause\n
