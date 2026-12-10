@@ -46,7 +46,7 @@ The expected image directory is:
 Clone this repository:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/plant-disease-detection.git
+git clone https://github.com/codefoundry123-create/plant-disease-detection.git
 cd plant-disease-detection
 ```
 

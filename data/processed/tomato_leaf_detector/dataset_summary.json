@@ -1,0 +1,142 @@
+{
+  "seed": 42,
+  "split_proportions": {
+    "train": 0.7,
+    "val": 0.15,
+    "test": 0.15
+  },
+  "archive": {
+    "source": "https://data.caltech.edu/records/mzrjq-6wc02",
+    "filename": "caltech-101.zip",
+    "actual_size_bytes": 137414764,
+    "expected_size_bytes": 137414764,
+    "md5": "3138e1922a9193bfa496528edbbc45d0",
+    "selected_caltech_categories": {
+      "airplanes": 800,
+      "ant": 42,
+      "butterfly": 91,
+      "car_side": 123,
+      "chair": 62,
+      "cougar_face": 69,
+      "elephant": 64,
+      "flamingo": 67,
+      "kangaroo": 86,
+      "laptop": 81,
+      "watch": 239,
+      "wrench": 39
+    }
+  },
+  "total_images": 28150,
+  "class_counts": {
+    "not_tomato_leaf": 9990,
+    "tomato_leaf": 18160
+  },
+  "source_counts": {
+    "plantvillage_non_tomato": 8227,
+    "plantvillage_tomato": 18160,
+    "caltech101": 1763
+  },
+  "category_counts": {
+    "caltech101/airplanes": 800,
+    "caltech101/ant": 42,
+    "caltech101/butterfly": 91,
+    "caltech101/car_side": 123,
+    "caltech101/chair": 62,
+    "caltech101/cougar_face": 69,
+    "caltech101/elephant": 64,
+    "caltech101/flamingo": 67,
+    "caltech101/kangaroo": 86,
+    "caltech101/laptop": 81,
+    "caltech101/watch": 239,
+    "caltech101/wrench": 39,
+    "plantvillage_non_tomato/Apple___Apple_scab": 300,
+    "plantvillage_non_tomato/Apple___Black_rot": 300,
+    "plantvillage_non_tomato/Apple___Cedar_apple_rust": 275,
+    "plantvillage_non_tomato/Apple___healthy": 300,
+    "plantvillage_non_tomato/Blueberry___healthy": 300,
+    "plantvillage_non_tomato/Cherry_(including_sour)___Powdery_mildew": 300,
+    "plantvillage_non_tomato/Cherry_(including_sour)___healthy": 300,
+    "plantvillage_non_tomato/Corn_(maize)___Cercospora_leaf_spot Gray_leaf_spot": 300,
+    "plantvillage_non_tomato/Corn_(maize)___Common_rust_": 300,
+    "plantvillage_non_tomato/Corn_(maize)___Northern_Leaf_Blight": 300,
+    "plantvillage_non_tomato/Corn_(maize)___healthy": 300,
+    "plantvillage_non_tomato/Grape___Black_rot": 300,
+    "plantvillage_non_tomato/Grape___Esca_(Black_Measles)": 300,
+    "plantvillage_non_tomato/Grape___Leaf_blight_(Isariopsis_Leaf_Spot)": 300,
+    "plantvillage_non_tomato/Grape___healthy": 300,
+    "plantvillage_non_tomato/Orange___Haunglongbing_(Citrus_greening)": 300,
+    "plantvillage_non_tomato/Peach___Bacterial_spot": 300,
+    "plantvillage_non_tomato/Peach___healthy": 300,
+    "plantvillage_non_tomato/Pepper,_bell___Bacterial_spot": 300,
+    "plantvillage_non_tomato/Pepper,_bell___healthy": 300,
+    "plantvillage_non_tomato/Potato___Early_blight": 300,
+    "plantvillage_non_tomato/Potato___Late_blight": 300,
+    "plantvillage_non_tomato/Potato___healthy": 152,
+    "plantvillage_non_tomato/Raspberry___healthy": 300,
+    "plantvillage_non_tomato/Soybean___healthy": 300,
+    "plantvillage_non_tomato/Squash___Powdery_mildew": 300,
+    "plantvillage_non_tomato/Strawberry___Leaf_scorch": 300,
+    "plantvillage_non_tomato/Strawberry___healthy": 300,
+    "plantvillage_tomato/Tomato___Bacterial_spot": 2127,
+    "plantvillage_tomato/Tomato___Early_blight": 1000,
+    "plantvillage_tomato/Tomato___Late_blight": 1909,
+    "plantvillage_tomato/Tomato___Leaf_Mold": 952,
+    "plantvillage_tomato/Tomato___Septoria_leaf_spot": 1771,
+    "plantvillage_tomato/Tomato___Spider_mites Two-spotted_spider_mite": 1676,
+    "plantvillage_tomato/Tomato___Target_Spot": 1404,
+    "plantvillage_tomato/Tomato___Tomato_Yellow_Leaf_Curl_Virus": 5357,
+    "plantvillage_tomato/Tomato___Tomato_mosaic_virus": 373,
+    "plantvillage_tomato/Tomato___healthy": 1591
+  },
+  "split_counts": {
+    "train": 19700,
+    "val": 4212,
+    "test": 4238
+  },
+  "split_detail": {
+    "train": {
+      "total": 19700,
+      "by_label": {
+        "not_tomato_leaf": 6987,
+        "tomato_leaf": 12713
+      },
+      "by_source": {
+        "plantvillage_non_tomato": 5758,
+        "plantvillage_tomato": 12713,
+        "caltech101": 1229
+      }
+    },
+    "val": {
+      "total": 4212,
+      "by_label": {
+        "not_tomato_leaf": 1492,
+        "tomato_leaf": 2720
+      },
+      "by_source": {
+        "plantvillage_non_tomato": 1233,
+        "plantvillage_tomato": 2720,
+        "caltech101": 259
+      }
+    },
+    "test": {
+      "total": 4238,
+      "by_label": {
+        "not_tomato_leaf": 1511,
+        "tomato_leaf": 2727
+      },
+      "by_source": {
+        "plantvillage_non_tomato": 1236,
+        "plantvillage_tomato": 2727,
+        "caltech101": 275
+      }
+    }
+  },
+  "duplicate_check": {
+    "images_hashed": 28150,
+    "unique_sha256": 28136,
+    "duplicate_hash_groups": 14,
+    "duplicate_file_rows": 28,
+    "cross_split_hash_groups": 0,
+    "duplicate_hashes_assigned_to_single_split": true
+  }
+}
