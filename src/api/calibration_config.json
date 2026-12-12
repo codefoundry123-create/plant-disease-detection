@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "binary_detector": {
+    "method": "temperature",
+    "temperature": 0.8042738931582901,
+    "reject_below": 0.65,
+    "accept_at_or_above": 0.75,
+    "checkpoint": "models/fine_tuning/tomato_leaf_detector_20261210_222023_259057.pth",
+    "checkpoint_sha256": "425e1b783690a4c1b45a1961f4ce38c36270b9f731e806414afa192eb5966186",
+    "class_names": ["not_tomato_leaf", "tomato_leaf"]
+  },
+  "disease_classifier": {
+    "method": "temperature",
+    "temperature": 0.8082190165041891,
+    "confidence_threshold": 0.9240763243360676,
+    "checkpoint": "models/mobilenetv2_best.pth",
+    "checkpoint_sha256": "fda3c5bece876b5a2bcd00564bda85e2a746b3247c3d31890a87eb6aaeced0d5",
+    "class_names": [
+      "Bacterial_spot",
+      "Early_blight",
+      "Late_blight",
+      "Leaf_Mold",
+      "Septoria_leaf_spot",
+      "Spider_mites Two-spotted_spider_mite",
+      "Target_Spot",
+      "Tomato_Yellow_Leaf_Curl_Virus",
+      "Tomato_mosaic_virus",
+      "healthy"
+    ]
+  }
+}
