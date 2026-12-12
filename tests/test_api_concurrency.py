@@ -52,7 +52,9 @@ class AdmissionMiddlewareTests(unittest.TestCase):
 
         middleware = InferenceAdmissionMiddleware(downstream)
         scope = {"type": "http", "method": "POST", "path": path,
-                 "app": SimpleNamespace(state=SimpleNamespace(inference_admission=admission))}
+                 "app": SimpleNamespace(state=SimpleNamespace(
+                     inference_admission=admission, inference_service=object()
+                 ))}
         consumed = {"count": 0}
 
         async def receive():
@@ -100,7 +102,9 @@ class AdmissionMiddlewareTests(unittest.TestCase):
 
         middleware = InferenceAdmissionMiddleware(failing_app)
         scope = {"type": "http", "method": "POST", "path": "/v1/predict",
-                 "app": SimpleNamespace(state=SimpleNamespace(inference_admission=admission))}
+                 "app": SimpleNamespace(state=SimpleNamespace(
+                     inference_admission=admission, inference_service=object()
+                 ))}
 
         async def exercise():
             with self.assertRaisesRegex(RuntimeError, "inference failed"):

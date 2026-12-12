@@ -9,7 +9,10 @@ import os
 import warnings
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from PIL import Image, UnidentifiedImageError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.concurrency import run_in_threadpool
 
 from .schemas import GradCAMResponse, HealthResponse, PredictResponse
@@ -57,9 +60,9 @@ async def lifespan(app: FastAPI):
         app.state.inference_service = service
         app.state.inference_admission = InferenceAdmission(concurrency_limit)
         app.state.inference_error = None
-    except (OSError, RuntimeError, ValueError) as error:
+    except Exception as error:
         # Keep the process and health endpoint available, but fail closed for inference.
-        logger.exception("TomatoCare inference service is not ready: %s", error)
+        logger.exception("TomatoCare inference service initialization failed")
         app.state.inference_service = None
         app.state.inference_error = str(error)
     try:
@@ -82,6 +85,60 @@ app.add_middleware(
 )
 # Added last so admission runs before body buffering and multipart parsing.
 app.add_middleware(InferenceAdmissionMiddleware)
+
+
+def _error_response(status_code: int, code: str, message: str,
+                    headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"code": code, "message": message}},
+        headers=headers,
+    )
+
+
+_SAFE_HTTP_ERRORS = {
+    "The uploaded image is empty.": ("empty_upload", "Uploaded image is empty."),
+    "Maximum upload size is 10 MB.": ("file_too_large", "Uploaded image exceeds the 10 MiB limit."),
+    "Request body exceeds the upload size limit.": ("request_too_large", "Request body exceeds the upload size limit."),
+    "Image dimensions exceed the supported limits.": ("image_dimensions_too_large", "Image dimensions exceed the supported limits."),
+    "Image pixel count exceeds the supported limit.": ("image_pixel_limit_exceeded", "Image pixel count exceeds the supported limit."),
+    "Image dimensions are too large to process safely.": ("image_dimensions_too_large", "Image dimensions exceed the supported limits."),
+    "Unsupported image format. Use JPEG, PNG, WEBP, or BMP.": ("unsupported_image_format", "Use a JPEG, PNG, WEBP, or BMP image."),
+    "The uploaded file is corrupt or is not a supported image.": ("invalid_image", "The uploaded file is corrupt or is not a supported image."),
+    "Models are not ready.": ("service_not_ready", "Models are not ready."),
+    "Inference capacity is busy. Retry shortly.": ("inference_capacity_full", "Inference capacity is busy. Retry shortly."),
+    "Content-Length is invalid.": ("invalid_content_length", "Content-Length is invalid."),
+}
+
+
+@app.exception_handler(HTTPException)
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(_request: Request, error: StarletteHTTPException):
+    if isinstance(error.detail, str) and error.detail in _SAFE_HTTP_ERRORS:
+        code, message = _SAFE_HTTP_ERRORS[error.detail]
+    else:
+        code, message = {
+            400: ("invalid_request", "The request is invalid."),
+            404: ("not_found", "The requested resource was not found."),
+            405: ("method_not_allowed", "This HTTP method is not supported for this endpoint."),
+            413: ("request_too_large", "Request or image exceeds supported size limits."),
+            415: ("unsupported_media_type", "The request or image media type is not supported."),
+            422: ("validation_error", "Request validation failed."),
+            503: ("service_unavailable", "The service is not ready or is at capacity."),
+        }.get(error.status_code, ("request_failed", "The request could not be completed."))
+    return _error_response(error.status_code, code, message, error.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request: Request, _error: RequestValidationError):
+    # Do not echo submitted values or multipart parser internals.
+    return _error_response(422, "validation_error", "Request validation failed.")
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_handler(_request: Request, _error: Exception):
+    logger.exception("Unhandled API exception")
+    return _error_response(500, "internal_error", "An unexpected server error occurred.")
 
 
 def _decode_image(contents: bytes) -> Image.Image:
@@ -153,10 +210,10 @@ async def predict(
     request: Request,
     file: UploadFile = File(..., description="One JPEG, PNG, WEBP, or BMP image; max 10 MB."),
 ) -> PredictResponse:
-    image = await _read_image(file)
     service = getattr(request.app.state, "inference_service", None)
     if service is None:
         raise HTTPException(status_code=503, detail="Models are not ready.")
+    image = await _read_image(file)
     return await run_in_threadpool(service.predict, image)
 
 
@@ -178,9 +235,9 @@ async def gradcam(
     request: Request,
     file: UploadFile = File(..., description="One JPEG, PNG, WEBP, or BMP image; max 10 MB."),
 ) -> GradCAMResponse:
-    image = await _read_image(file)
     service = getattr(request.app.state, "inference_service", None)
     if service is None:
         raise HTTPException(status_code=503, detail="Models are not ready.")
+    image = await _read_image(file)
     return await run_in_threadpool(service.explain, image)
 

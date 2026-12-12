@@ -8,8 +8,8 @@ import json
 UPLOAD_ROUTES = {"/v1/predict", "/v1/gradcam"}
 
 
-async def _respond(send, status: int, detail: str) -> None:
-    body = json.dumps({"detail": detail}).encode("utf-8")
+async def _respond(send, status: int, code: str, message: str) -> None:
+    body = json.dumps({"error": {"code": code, "message": message}}).encode("utf-8")
     await send({
         "type": "http.response.start",
         "status": status,
@@ -46,7 +46,7 @@ class RequestBodySizeLimitMiddleware:
             if name.lower() == b"content-length"
         ]
         if len(content_lengths) > 1:
-            await _respond(send, 400, "Invalid Content-Length header.")
+            await _respond(send, 400, "invalid_content_length", "Content-Length is invalid.")
             return
         if content_lengths:
             try:
@@ -55,10 +55,10 @@ class RequestBodySizeLimitMiddleware:
                     raise ValueError
                 declared_length = int(text)
             except (UnicodeDecodeError, ValueError):
-                await _respond(send, 400, "Invalid Content-Length header.")
+                await _respond(send, 400, "invalid_content_length", "Content-Length is invalid.")
                 return
             if declared_length > self.max_body_bytes:
-                await _respond(send, 413, "Request body exceeds the upload size limit.")
+                await _respond(send, 413, "request_too_large", "Request body exceeds the upload size limit.")
                 return
 
         chunks: list[bytes] = []
@@ -71,7 +71,7 @@ class RequestBodySizeLimitMiddleware:
                 continue
             chunk = message.get("body", b"")
             if body_size + len(chunk) > self.max_body_bytes:
-                await _respond(send, 413, "Request body exceeds the upload size limit.")
+                await _respond(send, 413, "request_too_large", "Request body exceeds the upload size limit.")
                 return
             body_size += len(chunk)
             if chunk:

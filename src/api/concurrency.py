@@ -22,8 +22,8 @@ class InferenceAdmission:
         self._semaphore.release()
 
 
-async def _respond(send, status: int, detail: str) -> None:
-    body = json.dumps({"detail": detail}).encode("utf-8")
+async def _respond(send, status: int, code: str, message: str) -> None:
+    body = json.dumps({"error": {"code": code, "message": message}}).encode("utf-8")
     await send({
         "type": "http.response.start",
         "status": status,
@@ -51,11 +51,12 @@ class InferenceAdmissionMiddleware:
 
         application = scope.get("app")
         admission = getattr(getattr(application, "state", None), "inference_admission", None)
-        if admission is None:
-            await _respond(send, 503, "Models are not ready.")
+        service = getattr(getattr(application, "state", None), "inference_service", None)
+        if admission is None or service is None:
+            await _respond(send, 503, "service_not_ready", "Models are not ready.")
             return
         if not admission.try_acquire():
-            await _respond(send, 503, "Inference capacity is busy. Retry shortly.")
+            await _respond(send, 503, "inference_capacity_full", "Inference capacity is busy. Retry shortly.")
             return
         try:
             await self.app(scope, receive, send)
