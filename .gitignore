@@ -6,6 +6,10 @@ __pycache__/
 # Dataset
 data/raw/
 data/processed/*.csv
+# External evaluation images may have restricted licenses or large payloads.
+data/external/tomatocare_eval/images/**
+!data/external/tomatocare_eval/images/**/
+!data/external/tomatocare_eval/images/**/.gitkeep
 
 # Trained model checkpoints
 models/*.pth

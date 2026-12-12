@@ -3,9 +3,20 @@ import json
 from pathlib import Path
 import pandas as pd
 from sklearn.model_selection import train_test_split
-from .config import PROCESSED
+from .config import DATA, PROCESSED
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+EXTERNAL_EVALUATION_ROOT = DATA / "external"
+
+
+def reject_external_evaluation_source(source: Path) -> None:
+    """Keep the external evaluation collection out of train/validation prep."""
+    source = Path(source).expanduser().resolve()
+    external_root = EXTERNAL_EVALUATION_ROOT.resolve()
+    if source == external_root or external_root in source.parents:
+        raise ValueError(
+            "External evaluation data cannot be used as a training/validation source."
+        )
 
 def main():
     parser = argparse.ArgumentParser()
@@ -13,6 +24,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     source = Path(args.source).expanduser().resolve()
+    reject_external_evaluation_source(source)
     if not source.exists():
         raise FileNotFoundError(f"Dataset folder not found: {source}")
 
