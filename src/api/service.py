@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import hashlib
 import math
+import threading
 from pathlib import Path
 
 import torch
@@ -164,6 +165,9 @@ class TomatoCareInferenceService:
         self.disease_transform = make_transform(disease_size, training=False)
 
         self._validate_calibration_config()
+        # Hooks used by Grad-CAM attach to the shared disease model's modules.
+        # Serialize every disease-model forward against hook installation/use.
+        self._disease_model_lock = threading.RLock()
 
     def _validate_calibration_config(self) -> None:
         binary = self.calibration.get("binary_detector")
@@ -268,10 +272,11 @@ class TomatoCareInferenceService:
                 disease_prediction_is_tentative=False,
             )
 
-        disease_prediction, disease_calibrated = self._predict(
-            self.disease_classifier, self.disease_transform, image, self.disease_classes,
-            self.calibration["disease_classifier"]["temperature"],
-        )
+        with self._disease_model_lock:
+            disease_prediction, disease_calibrated = self._predict(
+                self.disease_classifier, self.disease_transform, image, self.disease_classes,
+                self.calibration["disease_classifier"]["temperature"],
+            )
         disease_score = disease_calibrated[disease_prediction.label]
         threshold = self.calibration["disease_classifier"]["confidence_threshold"]
         disease_status = disease_decision(disease_score, threshold)
@@ -349,12 +354,13 @@ class TomatoCareInferenceService:
 
         input_tensor = self.disease_transform(original).unsqueeze(0).to("cpu")
         # Grad-CAM selects the predicted class from its own forward pass.
-        logits, heatmap, class_index = generate_gradcam(
-            self.disease_classifier,
-            input_tensor,
-            class_index=None,
-            output_size=(image_height, image_width),
-        )
+        with self._disease_model_lock:
+            logits, heatmap, class_index = generate_gradcam(
+                self.disease_classifier,
+                input_tensor,
+                class_index=None,
+                output_size=(image_height, image_width),
+            )
         probabilities = torch.softmax(logits, dim=1)[0]
         model_score = float(probabilities[class_index].item())
         calibrated_probabilities = torch.softmax(

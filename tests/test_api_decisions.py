@@ -5,6 +5,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from io import BytesIO
 import unittest
+import threading
 from unittest.mock import patch
 
 import numpy as np
@@ -41,6 +42,7 @@ class CalibrationDecisionTests(unittest.TestCase):
         service.disease_classes = ["disease_a", "disease_b"]
         service.detector = torch.nn.Identity()
         service.disease_classifier = torch.nn.Identity()
+        service._disease_model_lock = threading.RLock()
         service.detector_transform = lambda image: torch.zeros((3, 2, 2))
         service.disease_transform = lambda image: torch.zeros((3, 2, 2))
         return service
