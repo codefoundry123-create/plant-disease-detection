@@ -7,3 +7,6 @@ scikit-learn
 matplotlib
 streamlit
 opencv-python
+fastapi
+uvicorn
+python-multipart
