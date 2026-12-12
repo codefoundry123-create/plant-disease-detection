@@ -12,6 +12,7 @@ from PIL import Image
 
 from src.api import main
 from src.api.concurrency import InferenceAdmission
+from src.api.schemas import GradCAMResponse, ModelPrediction, PredictResponse
 from src.api.service import TomatoCareInferenceService
 
 
@@ -113,6 +114,93 @@ class ApiReliabilityTests(unittest.TestCase):
         status, payload, _ = self.request("/health", method="GET")
         self.assertEqual(status, 200)
         self.assertEqual(payload["status"], "not_ready")
+
+    def test_health_reports_ready_service(self):
+        status, payload, _ = self.request("/health", method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {
+            "status": "ok", "models_loaded": True,
+            "loaded_models": ["tomato_leaf_detector", "disease_classifier"],
+        })
+
+    def test_successful_prediction_and_gradcam_keep_response_contracts(self):
+        detection = ModelPrediction(label="tomato_leaf", probabilities={
+            "not_tomato_leaf": .1, "tomato_leaf": .9,
+        })
+        disease = ModelPrediction(label="healthy", probabilities={"healthy": .8, "spot": .2})
+        prediction = PredictResponse(
+            tomato_leaf_detection=detection,
+            disease_classification_status="performed",
+            disease_classification_performed=True,
+            disease_classification=disease,
+            tomato_leaf_detection_status="accepted",
+            tomato_leaf_detection_reason_code="detector_score_meets_acceptance_boundary",
+            tomato_leaf_detection_message="Tomato leaf detected.",
+            tomato_leaf_detection_raw_score=.9,
+            tomato_leaf_detection_calibrated_probabilities={
+                "not_tomato_leaf": .08, "tomato_leaf": .92,
+            },
+            tomato_leaf_detection_calibrated_score=.92,
+            disease_prediction_status="accepted",
+            disease_classification_reason_code="disease_score_meets_confidence_threshold",
+            disease_classification_message="Disease prediction meets the configured confidence threshold.",
+            disease_classification_raw_score=.8,
+            disease_classification_calibrated_probabilities={"healthy": .85, "spot": .15},
+            disease_classification_calibrated_score=.85,
+            disease_classification_confidence_threshold=.8,
+            disease_prediction_is_tentative=False,
+        )
+        gradcam = GradCAMResponse(
+            status="generated", tomato_leaf_detection=detection,
+            disease_classification_performed=True, predicted_class="healthy",
+            model_score=.8, image_width=3, image_height=2,
+            overlay_png_base64="cG5n", tomato_leaf_detection_status="accepted",
+            tomato_leaf_detection_reason_code="detector_score_meets_acceptance_boundary",
+            tomato_leaf_detection_message="Tomato leaf detected.",
+            tomato_leaf_detection_raw_score=.9,
+            tomato_leaf_detection_calibrated_probabilities={
+                "not_tomato_leaf": .08, "tomato_leaf": .92,
+            },
+            tomato_leaf_detection_calibrated_score=.92,
+            disease_prediction_status="accepted",
+            disease_classification_reason_code="disease_score_meets_confidence_threshold",
+            disease_classification_message="Grad-CAM explains the disease prediction.",
+            disease_classification_raw_probabilities={"healthy": .8, "spot": .2},
+            disease_classification_calibrated_probabilities={"healthy": .85, "spot": .15},
+            calibrated_model_score=.85, disease_classification_confidence_threshold=.8,
+            disease_prediction_is_tentative=False,
+            visualization_interpretation="confirmed_prediction",
+        )
+        class Service:
+            def predict(self, _image):
+                return prediction
+            def explain(self, _image):
+                return gradcam
+        self.app.state.inference_service = Service()
+        boundary, body = multipart_body(file_bytes=png_bytes())
+        content_type = f"multipart/form-data; boundary={boundary}"
+
+        status, payload, _ = self.request("/v1/predict", "POST", content_type, body)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["tomato_leaf_detection"], {
+            "label": "tomato_leaf", "probabilities": {
+                "not_tomato_leaf": .1, "tomato_leaf": .9,
+            },
+        })
+        self.assertEqual(payload["tomato_leaf_detection_raw_score"], .9)
+        self.assertEqual(payload["tomato_leaf_detection_calibrated_score"], .92)
+        self.assertEqual(payload["disease_classification"]["label"], "healthy")
+        self.assertEqual(payload["disease_classification_raw_score"], .8)
+        self.assertEqual(payload["disease_classification_calibrated_score"], .85)
+        self.assertFalse(payload["disease_prediction_is_tentative"])
+
+        status, payload, _ = self.request("/v1/gradcam", "POST", content_type, body)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["status"], "generated")
+        self.assertEqual(payload["visualization_interpretation"], "confirmed_prediction")
+        self.assertEqual(payload["model_score"], .8)
+        self.assertEqual(payload["calibrated_model_score"], .85)
+        self.assertEqual(payload["overlay_png_base64"], "cG5n")
 
     def test_unexpected_prediction_exception_is_sanitized(self):
         class FailingService:

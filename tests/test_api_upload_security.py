@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from io import BytesIO
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -81,6 +82,36 @@ class UploadImageTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertTrue(closed)
         self.assertEqual(result.mode, "RGB")
+
+    def test_image_exactly_at_upload_limit_is_accepted(self):
+        base = encoded_image("JPEG")
+        payload = base + b"0" * (MAX_UPLOAD_BYTES - len(base))
+        result, closed, error = upload_result(payload)
+        self.assertEqual(len(payload), MAX_UPLOAD_BYTES)
+        self.assertIsNone(error)
+        self.assertTrue(closed)
+        self.assertEqual(result.mode, "RGB")
+
+    def test_spooled_upload_is_closed_after_success_and_decode_failure(self):
+        for payload, expected_status in ((encoded_image("PNG"), None), (b"broken", 400)):
+            with self.subTest(expected_status=expected_status):
+                spool = tempfile.SpooledTemporaryFile(max_size=1)
+                spool.write(payload)
+                spool.seek(0)
+                self.assertTrue(spool._rolled, "test must exercise disk-backed spooling")
+                upload = UploadFile(filename="opaque-name", file=spool)
+                try:
+                    if expected_status is None:
+                        result = asyncio.run(_read_image(upload))
+                        self.assertEqual(result.mode, "RGB")
+                    else:
+                        with self.assertRaises(HTTPException) as error:
+                            asyncio.run(_read_image(upload))
+                        self.assertEqual(error.exception.status_code, expected_status)
+                    self.assertTrue(upload.file.closed)
+                finally:
+                    if not upload.file.closed:
+                        asyncio.run(upload.close())
 
     def test_image_above_upload_limit_is_413_and_closed(self):
         base = encoded_image("JPEG")
