@@ -205,6 +205,20 @@ def health(request: Request) -> HealthResponse:
     )
 
 
+@app.get("/ready", response_model=HealthResponse)
+def readiness(request: Request) -> HealthResponse:
+    """Return success only after both models and inference admission are initialized."""
+    service = getattr(request.app.state, "inference_service", None)
+    admission = getattr(request.app.state, "inference_admission", None)
+    if service is None or admission is None:
+        raise HTTPException(status_code=503, detail="Models are not ready.")
+    return HealthResponse(
+        status="ok",
+        models_loaded=True,
+        loaded_models=["tomato_leaf_detector", "disease_classifier"],
+    )
+
+
 @app.post("/v1/predict", response_model=PredictResponse)
 async def predict(
     request: Request,

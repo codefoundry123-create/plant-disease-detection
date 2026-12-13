@@ -115,13 +115,22 @@ class ApiReliabilityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["status"], "not_ready")
 
+        status, payload, _ = self.request("/ready", method="GET")
+        self.assertEqual(status, 503)
+        self.assertEqual(payload["error"]["code"], "service_not_ready")
+
     def test_health_reports_ready_service(self):
         status, payload, _ = self.request("/health", method="GET")
         self.assertEqual(status, 200)
-        self.assertEqual(payload, {
+        expected = {
             "status": "ok", "models_loaded": True,
             "loaded_models": ["tomato_leaf_detector", "disease_classifier"],
-        })
+        }
+        self.assertEqual(payload, expected)
+
+        status, payload, _ = self.request("/ready", method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, expected)
 
     def test_successful_prediction_and_gradcam_keep_response_contracts(self):
         detection = ModelPrediction(label="tomato_leaf", probabilities={
