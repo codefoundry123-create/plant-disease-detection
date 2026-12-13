@@ -237,6 +237,13 @@ relying on predictions operationally. The model returns one of ten disease
 classes when the tomato-leaf detector accepts an image; its uncertainty output
 is a review signal, not a guarantee of correctness.
 
+## Flutter Frontend
+
+The Phase 1 Flutter foundation is in [`flutter_app/`](flutter_app/README.md).
+It documents build-time development/production API URL configuration and the
+existing FastAPI contracts. Prediction and image upload are not implemented in
+this phase.
+
 ## Project Structure
 
 ```text
