@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>TomatoCare AI uses the camera when you choose to take a leaf photo.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>TomatoCare AI lets you choose a leaf photo from your library.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

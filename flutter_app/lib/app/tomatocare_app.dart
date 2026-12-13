@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../screens/home_screen.dart';
+import '../screens/image_selection_screen.dart';
+import '../services/image/plugin_image_selection_service.dart';
 import '../theme/app_theme.dart';
 
 class TomatoCareApp extends StatelessWidget {
@@ -12,7 +13,9 @@ class TomatoCareApp extends StatelessWidget {
       title: 'TomatoCare AI',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
-      home: const HomeScreen(),
+      home: ImageSelectionScreen(
+        selectionService: PluginImageSelectionService(),
+      ),
     );
   }
 }
