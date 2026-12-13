@@ -5,9 +5,11 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 import warnings
 from collections import Counter, defaultdict
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
@@ -52,22 +54,49 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _known_train_validation_hashes() -> tuple[set[str], list[str]]:
-    """Read stored hashes from detector train/validation manifests only."""
+@lru_cache(maxsize=1)
+def _known_train_validation_hashes() -> tuple[set[str], list[str], list[str]]:
+    """Read exact-content references from train/validation manifests only."""
     known: set[str] = set()
     checked: list[str] = []
-    manifest_root = DATA / "processed" / "tomato_leaf_detector"
-    for split in ("train", "val"):
-        path = manifest_root / f"{split}.csv"
+    reference_errors: list[str] = []
+    manifest_paths = [
+        DATA / "processed" / "tomato_leaf_detector" / "train.csv",
+        DATA / "processed" / "tomato_leaf_detector" / "val.csv",
+        DATA / "processed" / "train.csv",
+        DATA / "processed" / "val.csv",
+    ]
+    for path in manifest_paths:
         if not path.is_file():
+            reference_errors.append(f"training/validation hash manifest is missing: {path.relative_to(ROOT).as_posix()}")
             continue
-        checked.append(path.relative_to(ROOT).as_posix())
-        with path.open(newline="", encoding="utf-8") as stream:
-            for row in csv.DictReader(stream):
+        try:
+            with path.open(newline="", encoding="utf-8") as stream:
+                rows = list(csv.DictReader(stream))
+            if not rows:
+                reference_errors.append(f"training/validation hash manifest is empty: {path.relative_to(ROOT).as_posix()}")
+                continue
+            digests: list[str] = []
+            for row in rows:
                 value = (row.get("sha256") or "").strip().lower()
-                if len(value) == 64:
-                    known.add(value)
-    return known, checked
+                if len(value) == 64 and all(char in "0123456789abcdef" for char in value):
+                    digests.append(value)
+                    continue
+                image_path = Path(row.get("path") or "")
+                if not image_path.is_absolute():
+                    image_path = ROOT / image_path
+                if not image_path.is_file():
+                    reference_errors.append(
+                        f"training/validation image is unavailable for overlap check: {path.relative_to(ROOT).as_posix()}"
+                    )
+                    break
+                digests.append(_sha256(image_path))
+            else:
+                known.update(digests)
+                checked.append(path.relative_to(ROOT).as_posix())
+        except (OSError, csv.Error):
+            reference_errors.append(f"training/validation hash manifest could not be read: {path.relative_to(ROOT).as_posix()}")
+    return known, checked, reference_errors
 
 
 def _inside(path: Path, parent: Path) -> bool:
@@ -137,12 +166,15 @@ def validate_external_dataset(root: Path = EXTERNAL_ROOT) -> dict:
     class_distribution = Counter()
     species_distribution = Counter()
     seen_filenames: set[str] = set()
+    filename_rows: dict[str, list[int]] = defaultdict(list)
     hashes: dict[str, list[str]] = defaultdict(list)
-    known_train_val_hashes, known_manifests_checked = _known_train_validation_hashes()
-    if len(known_manifests_checked) != 2:
-        warnings_list.append(
-            "could not compare against both detector train/validation hash manifests"
-        )
+    if rows:
+        known_train_val_hashes, known_manifests_checked, reference_errors = _known_train_validation_hashes()
+        errors.extend(reference_errors)
+        if len(known_manifests_checked) != 4:
+            errors.append("could not verify overlap against every configured training/validation manifest")
+    else:
+        known_train_val_hashes, known_manifests_checked = set(), []
     train_val_overlaps: list[str] = []
     listed_files: set[Path] = set()
     image_checks = Counter()
@@ -187,6 +219,7 @@ def validate_external_dataset(root: Path = EXTERNAL_ROOT) -> dict:
         if filename in seen_filenames:
             errors.append(f"row {row_number}: duplicate image_filename {filename!r}")
         seen_filenames.add(filename)
+        filename_rows[filename].append(row_number)
         if not filename:
             errors.append(f"row {row_number}: image_filename is required")
             continue
@@ -264,11 +297,25 @@ def validate_external_dataset(root: Path = EXTERNAL_ROOT) -> dict:
         warnings_list.append("uncertain samples are excluded from supervised metric denominators")
 
     status = "valid" if rows and not errors else ("no_samples" if not rows and not errors else "invalid")
+    invalid_rows = {
+        int(match.group(1))
+        for message in errors
+        if (match := re.match(r"row (\d+):", message)) is not None
+    }
+    for group in duplicate_groups:
+        for filename in group:
+            invalid_rows.update(filename_rows.get(filename, []))
+    if any(message.startswith("manifest is missing columns:") for message in errors):
+        invalid_rows.update(range(2, len(rows) + 2))
     return {
         "status": status,
         "root": str(root.relative_to(ROOT)) if _inside(root, ROOT) else "external_root",
         "manifest": "manifest.csv",
         "sample_count": len(rows),
+        "invalid_sample_count": len(invalid_rows),
+        "blocked_sample_count": len(rows) if status == "invalid" else 0,
+        "invalid_file_count": len(unmanifested) + len(unsupported_files),
+        "validation_error_count": len(errors),
         "actual_label_counts": dict(sorted(counts.items())),
         "disease_label_counts": dict(sorted(class_distribution.items())),
         "species_counts": dict(sorted(species_distribution.items())),

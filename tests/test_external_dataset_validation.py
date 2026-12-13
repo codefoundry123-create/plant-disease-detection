@@ -127,7 +127,8 @@ class ExternalDatasetValidationTests(unittest.TestCase):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.write_manifest([self.row()])
         with patch("src.validate_external_dataset._known_train_validation_hashes",
-                   return_value=({digest}, ["train.csv", "val.csv"])):
+                   return_value=({digest}, ["binary/train.csv", "binary/val.csv",
+                                            "disease/train.csv", "disease/val.csv"], [])):
             report = validate_external_dataset(self.root)
         self.assertEqual(report["known_train_validation_overlap_count"], 1)
         self.assertTrue(any("duplicate known training/validation" in item

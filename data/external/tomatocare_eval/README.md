@@ -55,10 +55,26 @@ From the repository root:
 The validator reads the fixed manifest and image tree, prints JSON to stdout,
 and does not alter images or write results. It checks paths, required labels,
 metadata completeness, formats, decodability, dimensions, exact SHA-256
-duplicates within the external collection, overlap with the detector's known
-training/validation hashes, and unmanifested files. The supported formats and size/dimension
+duplicates within the external collection, overlap with the binary detector and
+disease classifier train/validation content hashes, and unmanifested files. It
+fails closed if all four configured train/validation manifests cannot be checked.
+The supported formats and size/dimension
 limits match the API: JPEG, PNG, WEBP, BMP; at most 4096 pixels per side and
 16,000,000 pixels total.
+
+## Run external evaluation
+
+After validation succeeds and labels/usage rights have been reviewed, run:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.evaluate_external
+```
+
+The runner validates again, loads the existing checkpoints through the API
+inference service, and writes metadata-only reports to a unique folder under
+`results/tomatocare_external_evaluation/`. It refuses invalid data and never
+overwrites a prior run. If the manifest is empty, it writes a `no_samples`
+report without loading the models.
 
 ## Evaluation protocol
 
