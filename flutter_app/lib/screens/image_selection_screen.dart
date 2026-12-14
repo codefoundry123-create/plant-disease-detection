@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../models/selected_image.dart';
+import '../screens/prediction_result_screen.dart';
+import '../services/api/api_service.dart';
 import '../services/image/image_selection_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/brand_mark.dart';
@@ -11,10 +13,12 @@ class ImageSelectionScreen extends StatefulWidget {
   const ImageSelectionScreen({
     super.key,
     required this.selectionService,
+    this.apiService,
     this.previewImageProvider,
   });
 
   final ImageSelectionService selectionService;
+  final ApiService? apiService;
   final ImageProvider<Object> Function(SelectedImage image)?
   previewImageProvider;
 
@@ -26,11 +30,17 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
   SelectedImage? _selectedImage;
   ImageSelectionException? _selectionError;
   bool _isBusy = false;
+  bool _isSubmitting = false;
+  PredictionProgress _predictionProgress = PredictionProgress.validating;
+  bool _isCheckingBackend = false;
+  _BackendState _backendState = _BackendState.checking;
+  ApiException? _apiError;
 
   @override
   void initState() {
     super.initState();
     _recoverInterruptedSelection();
+    if (widget.apiService != null) _refreshBackend();
   }
 
   Future<void> _recoverInterruptedSelection() async {
@@ -53,7 +63,7 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
   }
 
   Future<void> _choose(ImageSelectionSource source) async {
-    if (_isBusy) return;
+    if (_isBusy || _isSubmitting) return;
     setState(() {
       _isBusy = true;
       _selectionError = null;
@@ -74,6 +84,89 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
       }
     } finally {
       if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _refreshBackend() async {
+    final service = widget.apiService;
+    if (service == null || _isCheckingBackend) return;
+    setState(() {
+      _isCheckingBackend = true;
+      _apiError = null;
+      _backendState = _BackendState.checking;
+    });
+    try {
+      final health = await service.health();
+      if (health.status != 'ok' || !health.modelsLoaded) {
+        if (mounted) setState(() => _backendState = _BackendState.starting);
+        return;
+      }
+      final readiness = await service.readiness();
+      if (mounted) {
+        setState(
+          () =>
+              _backendState = readiness.status == 'ok' && readiness.modelsLoaded
+              ? _BackendState.ready
+              : _BackendState.starting,
+        );
+      }
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _backendState =
+            error.statusCode == 503 && error.code == 'service_not_ready'
+            ? _BackendState.starting
+            : _BackendState.unavailable;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _backendState = _BackendState.unavailable);
+    } finally {
+      if (mounted) setState(() => _isCheckingBackend = false);
+    }
+  }
+
+  Future<void> _submitPrediction() async {
+    final service = widget.apiService;
+    final image = _selectedImage;
+    if (_isSubmitting ||
+        service == null ||
+        image == null ||
+        _backendState != _BackendState.ready) {
+      return;
+    }
+    setState(() {
+      _isSubmitting = true;
+      _predictionProgress = PredictionProgress.validating;
+      _apiError = null;
+      _selectionError = null;
+    });
+    try {
+      final result = await service.predict(
+        image,
+        onProgress: (progress) {
+          if (mounted) setState(() => _predictionProgress = progress);
+        },
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => PredictionResultScreen(result: result),
+        ),
+      );
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _apiError = error);
+    } on ImageSelectionException catch (error) {
+      if (mounted) setState(() => _selectionError = error);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _apiError = const ApiException(
+            kind: ApiFailureKind.malformedResponse,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
@@ -100,6 +193,7 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
   }
 
   void _removeImage() {
+    if (_isSubmitting) return;
     setState(() {
       _selectedImage = null;
       _selectionError = null;
@@ -127,6 +221,14 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const BrandMark(),
+                      if (widget.apiService != null) ...[
+                        const SizedBox(height: AppSpacing.medium),
+                        _BackendStatusBanner(
+                          state: _backendState,
+                          isChecking: _isCheckingBackend,
+                          onRetry: _refreshBackend,
+                        ),
+                      ],
                       const SizedBox(height: AppSpacing.xLarge),
                       Text(
                         'Choose a leaf photo',
@@ -149,18 +251,31 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
                           ),
                         ),
                       const SizedBox(height: AppSpacing.medium),
-                      if (_isBusy) ...[
-                        const Row(
+                      if (_isBusy || _isSubmitting) ...[
+                        Row(
                           children: [
-                            SizedBox(
+                            const SizedBox(
                               width: 20,
                               height: 20,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2.5,
                               ),
                             ),
-                            SizedBox(width: AppSpacing.small),
-                            Expanded(child: Text('Checking your photo…')),
+                            const SizedBox(width: AppSpacing.small),
+                            Expanded(
+                              child: Text(
+                                _isSubmitting
+                                    ? switch (_predictionProgress) {
+                                        PredictionProgress.validating =>
+                                          'Checking your photo…',
+                                        PredictionProgress.uploading =>
+                                          'Uploading your photo…',
+                                        PredictionProgress.analyzing =>
+                                          'Analyzing your photo…',
+                                      }
+                                    : 'Checking your photo…',
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: AppSpacing.medium),
@@ -176,7 +291,30 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
                         ),
                         const SizedBox(height: AppSpacing.medium),
                       ],
+                      if (_apiError case final error?) ...[
+                        _ApiErrorBanner(
+                          message: error.userMessage,
+                          onRetry: _submitPrediction,
+                        ),
+                        const SizedBox(height: AppSpacing.medium),
+                      ],
                       if (_selectedImage != null) ...[
+                        if (widget.apiService != null) ...[
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed:
+                                  _backendState == _BackendState.ready &&
+                                      !_isSubmitting &&
+                                      !_isBusy
+                                  ? _submitPrediction
+                                  : null,
+                              icon: const Icon(Icons.eco_outlined),
+                              label: const Text('Analyze leaf'),
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.medium),
+                        ],
                         Text(
                           'Choose a different photo',
                           style: Theme.of(context).textTheme.titleMedium,
@@ -189,7 +327,7 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
                             child: Tooltip(
                               message: 'Take a photo with the camera',
                               child: FilledButton.icon(
-                                onPressed: _isBusy
+                                onPressed: _isBusy || _isSubmitting
                                     ? null
                                     : () =>
                                           _choose(ImageSelectionSource.camera),
@@ -203,7 +341,7 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
                             child: Tooltip(
                               message: 'Choose a photo from the gallery',
                               child: OutlinedButton.icon(
-                                onPressed: _isBusy
+                                onPressed: _isBusy || _isSubmitting
                                     ? null
                                     : () =>
                                           _choose(ImageSelectionSource.gallery),
@@ -423,4 +561,124 @@ class _SelectionErrorBanner extends StatelessWidget {
     ImageSelectionIssue.pickerUnavailable =>
       'Image selection is unavailable right now. Please try again.',
   };
+}
+
+enum _BackendState { checking, unavailable, starting, ready }
+
+class _BackendStatusBanner extends StatelessWidget {
+  const _BackendStatusBanner({
+    required this.state,
+    required this.isChecking,
+    required this.onRetry,
+  });
+
+  final _BackendState state;
+  final bool isChecking;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final (title, message, color, icon) = switch (state) {
+      _BackendState.checking => (
+        'Checking server',
+        'Connecting to TomatoCare AI.',
+        const Color(0xFF57665D),
+        Icons.sync_rounded,
+      ),
+      _BackendState.unavailable => (
+        'Server unavailable',
+        'Check your connection or server address, then retry.',
+        const Color(0xFF8B3D36),
+        Icons.cloud_off_outlined,
+      ),
+      _BackendState.starting => (
+        'Server starting',
+        'The server is reachable but its models are not ready yet.',
+        const Color(0xFF8A5A00),
+        Icons.hourglass_top_rounded,
+      ),
+      _BackendState.ready => (
+        'Server ready',
+        'TomatoCare AI is ready to analyze a photo.',
+        AppTheme.brandGreen,
+        Icons.cloud_done_outlined,
+      ),
+    };
+
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: color),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(color: color, fontWeight: FontWeight.w700),
+                  ),
+                  Text(message, style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
+            ),
+            if (state != _BackendState.ready && !isChecking)
+              TextButton(onPressed: onRetry, child: const Text('Retry')),
+            if (isChecking)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ApiErrorBanner extends StatelessWidget {
+  const _ApiErrorBanner({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.medium),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF0EE),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF0D0CC)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(message, style: const TextStyle(color: Color(0xFF71342F))),
+          const SizedBox(height: AppSpacing.xSmall),
+          TextButton.icon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Try again'),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              foregroundColor: AppTheme.brandGreen,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }

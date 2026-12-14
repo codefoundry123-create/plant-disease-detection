@@ -1,8 +1,9 @@
 # TomatoCare FastAPI contracts
 
 These contracts mirror `src/api/schemas.py` and the routes in
-`src/api/main.py`. This document describes the existing backend only. Phase 1
-does not send requests, upload images, or run predictions from Flutter.
+`src/api/main.py`. The Flutter app uses `/health`, `/ready`, and
+`/v1/predict`; `/v1/gradcam` remains documented for reference and is not
+integrated in this phase.
 
 The backend root URL is configured separately for each Flutter build. Append
 the route paths below to that base URL.
