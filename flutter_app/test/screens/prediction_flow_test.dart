@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:tomatocare_ai/models/health_status.dart';
 import 'package:tomatocare_ai/models/prediction_response.dart';
 import 'package:tomatocare_ai/models/selected_image.dart';
 import 'package:tomatocare_ai/screens/image_selection_screen.dart';
+import 'package:tomatocare_ai/screens/prediction_result_screen.dart';
 import 'package:tomatocare_ai/services/api/api_service.dart';
 import 'package:tomatocare_ai/services/image/image_selection_service.dart';
 import 'package:tomatocare_ai/theme/app_theme.dart';
@@ -36,6 +38,17 @@ class _Api implements ApiService {
   Uri get baseUri => Uri.parse('http://localhost:8000');
   final response = Completer<PredictionResponse>();
   int calls = 0;
+  int gradcamCalls = 0;
+  Future<GradcamResult> Function(SelectedImage, PredictionResponse)
+  gradcamHandler = (_, _) async => GradcamGenerated(base64Decode(_png));
+  @override
+  Future<GradcamResult> gradcam(
+    SelectedImage image,
+    PredictionResponse prediction,
+  ) {
+    gradcamCalls++;
+    return gradcamHandler(image, prediction);
+  }
 
   @override
   Future<HealthStatus> health() async => const HealthStatus(
@@ -85,33 +98,173 @@ PredictionResponse _acceptedResult() => PredictionResponse.fromJson({
   'disease_prediction_is_tentative': false,
 });
 
-void main() {
-  testWidgets('guards duplicate requests and shows successful result', (
-    tester,
-  ) async {
-    final directory = (await tester.runAsync(
-      () => Directory.systemTemp.createTemp('tomatocare-flow-'),
-    ))!;
-    addTearDown(() => tester.runAsync(() => directory.delete(recursive: true)));
-    final file = File('${directory.path}${Platform.pathSeparator}leaf.png');
-    final pngBytes = base64Decode(_png);
-    await tester.runAsync(() => file.writeAsBytes(pngBytes));
-    final image = SelectedImage(
+Future<(Directory, SelectedImage, Uint8List)> _createSelectedImage(
+  WidgetTester tester,
+) async {
+  final directory = (await tester.runAsync(
+    () => Directory.systemTemp.createTemp('tomatocare-flow-'),
+  ))!;
+  final file = File('${directory.path}${Platform.pathSeparator}leaf.png');
+  final pngBytes = base64Decode(_png);
+  await tester.runAsync(() => file.writeAsBytes(pngBytes));
+  return (
+    directory,
+    SelectedImage(
       file: XFile(file.path),
       sizeBytes: pngBytes.length,
       width: 2,
       height: 2,
       format: SupportedImageFormat.png,
+    ),
+    pngBytes,
+  );
+}
+
+Future<void> _openSelectionAndSubmit(
+  WidgetTester tester,
+  SelectedImage image,
+  Uint8List pngBytes,
+  _Api api,
+) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: AppTheme.light,
+      home: ImageSelectionScreen(
+        selectionService: _SelectionService(image),
+        apiService: api,
+        previewImageProvider: (_) => MemoryImage(pngBytes),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle(
+    const Duration(milliseconds: 100),
+    EnginePhase.sendSemanticsUpdate,
+    const Duration(seconds: 2),
+  );
+  await tester.tap(find.text('Gallery'));
+  await tester.pumpAndSettle(
+    const Duration(milliseconds: 100),
+    EnginePhase.sendSemanticsUpdate,
+    const Duration(seconds: 2),
+  );
+  await tester.ensureVisible(find.text('Analyze leaf'));
+  await tester.pumpAndSettle(
+    const Duration(milliseconds: 100),
+    EnginePhase.sendSemanticsUpdate,
+    const Duration(seconds: 2),
+  );
+  await tester.tap(find.text('Analyze leaf'));
+  await tester.pump();
+}
+
+void main() {
+  testWidgets('Grad-CAM retry preserves prediction without rerunning predict', (
+    tester,
+  ) async {
+    final (directory, image, pngBytes) = await _createSelectedImage(tester);
+    addTearDown(() => tester.runAsync(() => directory.delete(recursive: true)));
+    final firstGradcam = Completer<GradcamResult>();
+    final secondGradcam = Completer<GradcamResult>();
+    var gradcamAttempt = 0;
+    final api = _Api()
+      ..gradcamHandler = (_, _) {
+        gradcamAttempt++;
+        return gradcamAttempt == 1 ? firstGradcam.future : secondGradcam.future;
+      };
+
+    await _openSelectionAndSubmit(tester, image, pngBytes, api);
+    expect(api.calls, 1);
+    expect(find.textContaining('Uploading your photo'), findsOneWidget);
+
+    api.response.complete(_acceptedResult());
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.gradcamCalls, 1);
+    expect(find.text('Analysis result'), findsOneWidget);
+    expect(find.text('early_blight'), findsOneWidget);
+
+    firstGradcam.completeError(Exception('offline'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.text('AI visualization is unavailable. Your disease result is unchanged.'),
+      findsOneWidget,
     );
+    await tester.tap(find.text('Retry visualization'));
+    await tester.pump();
+    expect(api.gradcamCalls, 2);
+    secondGradcam.complete(GradcamGenerated(Uint8List.fromList(pngBytes)));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(api.gradcamCalls, 2);
+    expect(api.calls, 1);
+    expect(find.text('early_blight'), findsOneWidget);
+    expect(find.text('Retry visualization'), findsNothing);
+    expect(find.text('AI visualization'), findsOneWidget);
+  });
+
+  testWidgets('intentional Grad-CAM skips show information without retry', (
+    tester,
+  ) async {
+    for (final scenario in [
+      (
+        reason: GradcamSkipReason.detectorRejected,
+        message:
+            'The visualization was skipped because the image was not confirmed as a tomato leaf. Your disease result is unchanged.',
+      ),
+      (
+        reason: GradcamSkipReason.detectorUncertain,
+        message:
+            'The visualization was skipped because the tomato leaf check was uncertain. Your disease result is unchanged.',
+      ),
+    ]) {
+      final (directory, image, pngBytes) = await _createSelectedImage(tester);
+      addTearDown(
+        () => tester.runAsync(() => directory.delete(recursive: true)),
+      );
+      final api = _Api()
+        ..gradcamHandler = (_, _) async => GradcamSkipped(scenario.reason);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: PredictionResultScreen(
+            result: _acceptedResult(),
+            image: image,
+            apiService: api,
+            previewImageProvider: MemoryImage(pngBytes),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text(scenario.message), findsOneWidget);
+      expect(find.text('early_blight'), findsOneWidget);
+      expect(find.text('AI visualization'), findsNothing);
+      expect(find.text('Retry visualization'), findsNothing);
+      expect(api.gradcamCalls, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('guards duplicate requests and shows successful result', (
+    tester,
+  ) async {
+    final (directory, image, pngBytes) = await _createSelectedImage(tester);
+    addTearDown(() => tester.runAsync(() => directory.delete(recursive: true)));
     final api = _Api();
+    final pendingGradcam = Completer<GradcamResult>();
+    api.gradcamHandler = (_, _) => pendingGradcam.future;
+    final selectionScreen = ImageSelectionScreen(
+      selectionService: _SelectionService(image),
+      apiService: api,
+      previewImageProvider: (_) => MemoryImage(pngBytes),
+    );
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light,
-        home: ImageSelectionScreen(
-          selectionService: _SelectionService(image),
-          apiService: api,
-          previewImageProvider: (_) => MemoryImage(pngBytes),
-        ),
+        home: selectionScreen,
       ),
     );
     await tester.pumpAndSettle(
@@ -136,16 +289,33 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Analyze leaf'), warnIfMissed: false);
     expect(api.calls, 1);
-    expect(find.text('Uploading your photo…'), findsOneWidget);
+    expect(find.textContaining('Uploading your photo'), findsOneWidget);
 
     api.response.complete(_acceptedResult());
-    await tester.pumpAndSettle(
-      const Duration(milliseconds: 100),
-      EnginePhase.sendSemanticsUpdate,
-      const Duration(seconds: 2),
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.gradcamCalls, 1);
+
+    // Rebuilding the result route's parent while the request is pending must
+    // not cause the result screen to issue another Grad-CAM request.
+    await tester.pumpWidget(
+      MaterialApp(theme: AppTheme.light, home: selectionScreen),
     );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.gradcamCalls, 1);
+    expect(api.calls, 1);
+
+    pendingGradcam.complete(
+      GradcamGenerated(Uint8List.fromList(pngBytes)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Analysis result'), findsOneWidget);
     expect(find.text('early_blight'), findsOneWidget);
     expect(find.textContaining('do not guarantee'), findsOneWidget);
+    expect(find.text('Original photo'), findsOneWidget);
+    expect(find.text('AI visualization'), findsOneWidget);
+    expect(find.textContaining('not confirmed disease locations'), findsOneWidget);
+    expect(api.gradcamCalls, 1);
   });
 }

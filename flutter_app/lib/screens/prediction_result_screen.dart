@@ -1,15 +1,84 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../models/prediction_response.dart';
+import '../models/selected_image.dart';
+import '../services/api/api_service.dart';
 import '../theme/app_theme.dart';
 
-class PredictionResultScreen extends StatelessWidget {
-  const PredictionResultScreen({super.key, required this.result});
+class PredictionResultScreen extends StatefulWidget {
+  const PredictionResultScreen({
+    super.key,
+    required this.result,
+    this.image,
+    this.apiService,
+    this.previewImageProvider,
+  });
 
   final PredictionResponse result;
+  final SelectedImage? image;
+  final ApiService? apiService;
+  final ImageProvider<Object>? previewImageProvider;
+
+  @override
+  State<PredictionResultScreen> createState() => _PredictionResultScreenState();
+}
+
+class _PredictionResultScreenState extends State<PredictionResultScreen> {
+  Uint8List? _overlay;
+  bool _loading = false;
+  bool _failed = false;
+  bool _requested = false;
+  GradcamSkipReason? _skipReason;
+
+  @override
+  void initState() {
+    super.initState();
+    _requestGradcam();
+  }
+
+  Future<void> _requestGradcam() async {
+    if (_requested ||
+        _loading ||
+        !isGradcamEligible(widget.result) ||
+        widget.image == null ||
+        widget.apiService == null) {
+      return;
+    }
+    _requested = true;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final result = await widget.apiService!.gradcam(
+        widget.image!,
+        widget.result,
+      );
+      if (mounted) {
+        setState(() {
+          switch (result) {
+            case GradcamGenerated(:final overlay):
+              _overlay = overlay;
+              _skipReason = null;
+            case GradcamSkipped(:final reason):
+              _overlay = null;
+              _skipReason = reason;
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final result = widget.result;
     final rejected = result.tomatoLeafDetectionStatus == 'rejected';
     final detectorUncertain = result.tomatoLeafDetectionStatus == 'uncertain';
     final diseaseUncertain = result.diseasePredictionStatus == 'uncertain';
@@ -56,6 +125,46 @@ class PredictionResultScreen extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (widget.image != null) ...[
+                      _ImageComparison(
+                        image: widget.image!,
+                        original: widget.previewImageProvider,
+                        overlay: _overlay,
+                      ),
+                      if (_loading)
+                        const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                      if (_failed)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: Column(
+                            children: [
+                              const Text(
+                                'AI visualization is unavailable. Your disease result is unchanged.',
+                              ),
+                              TextButton.icon(
+                                onPressed: _retry,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Retry visualization'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (_skipReason case final reason?)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.info_outline_rounded),
+                              const SizedBox(width: 8),
+                              Flexible(child: Text(_skipMessage(reason))),
+                            ],
+                          ),
+                        ),
+                    ],
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
@@ -140,6 +249,21 @@ class PredictionResultScreen extends StatelessWidget {
     );
   }
 
+  void _retry() {
+    _requested = false;
+    _skipReason = null;
+    _requestGradcam();
+  }
+
+  String _skipMessage(GradcamSkipReason reason) => switch (reason) {
+    GradcamSkipReason.detectorRejected =>
+      'The visualization was skipped because the image was not confirmed as a tomato leaf. Your disease result is unchanged.',
+    GradcamSkipReason.detectorUncertain =>
+      'The visualization was skipped because the tomato leaf check was uncertain. Your disease result is unchanged.',
+    GradcamSkipReason.predictionIneligible =>
+      'A visualization is not available for this prediction. Your disease result is unchanged.',
+  };
+
   String _summary(
     bool rejected,
     bool detectorUncertain,
@@ -158,11 +282,94 @@ class PredictionResultScreen extends StatelessWidget {
     if (healthy) {
       return 'The disease classifier marked this leaf as healthy.';
     }
-    if (result.diseasePredictionStatus == 'accepted') {
+    if (widget.result.diseasePredictionStatus == 'accepted') {
       return 'The model predicted the class shown below.';
     }
     return 'The detector accepted this tomato leaf, but no disease result was returned.';
   }
+}
+
+class _ImageComparison extends StatelessWidget {
+  const _ImageComparison({
+    required this.image,
+    required this.original,
+    required this.overlay,
+  });
+  final SelectedImage image;
+  final ImageProvider<Object>? original;
+  final Uint8List? overlay;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) {
+      final horizontal = c.maxWidth >= 560;
+      Widget panel(String label, Widget child) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: SizedBox(
+              width: double.infinity,
+              height: horizontal ? 260 : 220,
+              child: child,
+            ),
+          ),
+        ],
+      );
+      final originalPanel = panel(
+        'Original photo',
+        Image(
+          image: ResizeImage(
+            original ?? FileImage(File(image.file.path)),
+            width: 1000,
+          ),
+          fit: BoxFit.contain,
+        ),
+      );
+      final panels = <Widget>[originalPanel];
+      if (overlay != null) {
+        panels.add(
+          panel(
+            'AI visualization',
+            Image.memory(overlay!, fit: BoxFit.contain),
+          ),
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (horizontal)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var index = 0; index < panels.length; index++) ...[
+                  if (index > 0) const SizedBox(width: 12),
+                  Expanded(child: panels[index]),
+                ],
+              ],
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var index = 0; index < panels.length; index++) ...[
+                  if (index > 0) const SizedBox(height: 16),
+                  panels[index],
+                ],
+              ],
+            ),
+          if (overlay != null)
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: Text(
+                'Highlighted areas indicate image regions that influenced the model prediction; they are not confirmed disease locations.',
+              ),
+            ),
+        ],
+      );
+    },
+  );
 }
 
 class _ScoreCard extends StatelessWidget {

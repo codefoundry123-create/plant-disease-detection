@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -22,6 +24,94 @@ abstract interface class ApiService {
     SelectedImage image, {
     void Function(PredictionProgress progress)? onProgress,
   });
+
+  Future<GradcamResult> gradcam(
+    SelectedImage image,
+    PredictionResponse prediction,
+  );
+}
+
+sealed class GradcamResult {
+  const GradcamResult();
+}
+
+final class GradcamGenerated extends GradcamResult {
+  const GradcamGenerated(this.overlay);
+
+  final Uint8List overlay;
+}
+
+enum GradcamSkipReason {
+  detectorRejected,
+  detectorUncertain,
+  predictionIneligible,
+}
+
+final class GradcamSkipped extends GradcamResult {
+  const GradcamSkipped(this.reason);
+
+  final GradcamSkipReason reason;
+}
+
+bool isGradcamEligible(PredictionResponse prediction) =>
+    prediction.tomatoLeafDetectionStatus == 'accepted' &&
+    prediction.diseasePredictionStatus == 'accepted' &&
+    prediction.diseaseClassificationPerformed &&
+    prediction.diseaseClassification != null;
+
+Future<Uint8List> decodeGradcamPng(String encoded) async {
+  if (encoded.isEmpty || encoded.length > 24 * 1024 * 1024) {
+    throw const FormatException('Invalid Grad-CAM image payload.');
+  }
+  final Uint8List bytes;
+  try {
+    bytes = base64Decode(base64.normalize(encoded));
+  } on FormatException {
+    throw const FormatException('Invalid Grad-CAM image payload.');
+  }
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 33 ||
+      !List<int>.generate(
+        8,
+        (i) => bytes[i],
+      ).asMap().entries.every((entry) => entry.value == signature[entry.key]) ||
+      String.fromCharCodes(bytes.sublist(12, 16)) != 'IHDR' ||
+      String.fromCharCodes(bytes.sublist(bytes.length - 8, bytes.length - 4)) !=
+          'IEND') {
+    throw const FormatException('Invalid Grad-CAM PNG image.');
+  }
+  final header = ByteData.sublistView(bytes, 16, 24);
+  final width = header.getUint32(0);
+  final height = header.getUint32(4);
+  if (width == 0 ||
+      height == 0 ||
+      width > ImageValidator.maxWidth ||
+      height > ImageValidator.maxHeight ||
+      width * height > ImageValidator.maxPixels) {
+    throw const FormatException('Invalid Grad-CAM image dimensions.');
+  }
+  try {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      try {
+        final frame = await codec.getNextFrame();
+        if (frame.image.width <= 0 || frame.image.height <= 0) {
+          throw const FormatException('Invalid Grad-CAM image dimensions.');
+        }
+        frame.image.dispose();
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      buffer.dispose();
+    }
+  } on FormatException {
+    rethrow;
+  } catch (_) {
+    throw const FormatException('Invalid Grad-CAM PNG image.');
+  }
+  return bytes;
 }
 
 enum ApiFailureKind { timeout, unavailable, http, malformedResponse }
@@ -146,6 +236,64 @@ class HttpApiService implements ApiService {
     final bytes = await _sendAndRead(request);
     try {
       return PredictionResponse.fromJson(_decodeObject(bytes));
+    } on FormatException {
+      throw const ApiException(kind: ApiFailureKind.malformedResponse);
+    }
+  }
+
+  @override
+  Future<GradcamResult> gradcam(
+    SelectedImage image,
+    PredictionResponse prediction,
+  ) async {
+    if (!isGradcamEligible(prediction)) {
+      return const GradcamSkipped(GradcamSkipReason.predictionIneligible);
+    }
+    final validated = await _validator.validate(image.file);
+    final request = http.MultipartRequest('POST', _endpoint('/v1/gradcam'));
+    try {
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'file',
+          validated.file.path,
+          filename: validated.file.name,
+        ),
+      );
+    } on FileSystemException {
+      throw const ApiException(kind: ApiFailureKind.unavailable);
+    }
+    final bytes = await _sendAndRead(request);
+    try {
+      final json = _decodeObject(bytes);
+      final status = json['status'];
+      final overlay = json['overlay_png_base64'];
+      if (status == 'skipped_not_tomato_leaf' ||
+          status == 'skipped_uncertain_tomato_leaf') {
+        final rejected = status == 'skipped_not_tomato_leaf';
+        final expectedDetectorStatus = rejected ? 'rejected' : 'uncertain';
+        if (json['tomato_leaf_detection_status'] != expectedDetectorStatus ||
+            json['disease_prediction_status'] != 'not_run' ||
+            json['disease_classification_performed'] != false ||
+            !json.containsKey('overlay_png_base64') ||
+            overlay != null) {
+          throw const FormatException('Unexpected Grad-CAM skip response.');
+        }
+        return GradcamSkipped(
+          rejected
+              ? GradcamSkipReason.detectorRejected
+              : GradcamSkipReason.detectorUncertain,
+        );
+      }
+      if (status != 'generated' ||
+          overlay is! String ||
+          json['tomato_leaf_detection_status'] != 'accepted' ||
+          !{'accepted', 'uncertain'}.contains(
+            json['disease_prediction_status'],
+          ) ||
+          json['disease_classification_performed'] != true) {
+        throw const FormatException('Unexpected Grad-CAM response.');
+      }
+      return GradcamGenerated(await decodeGradcamPng(overlay));
     } on FormatException {
       throw const ApiException(kind: ApiFailureKind.malformedResponse);
     }

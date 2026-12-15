@@ -1,9 +1,8 @@
 # TomatoCare FastAPI contracts
 
 These contracts mirror `src/api/schemas.py` and the routes in
-`src/api/main.py`. The Flutter app uses `/health`, `/ready`, and
-`/v1/predict`; `/v1/gradcam` remains documented for reference and is not
-integrated in this phase.
+`src/api/main.py`. The Flutter app uses `/health`, `/ready`, `/v1/predict`, and
+conditionally `/v1/gradcam` for accepted disease results.
 
 The backend root URL is configured separately for each Flutter build. Append
 the route paths below to that base URL.
@@ -68,8 +67,11 @@ the configured confidence threshold was met; it is not a correctness guarantee.
 
 ## `POST /v1/gradcam`
 
-Uses the same multipart file field and image limits as `/v1/predict`. The
-response is a `GradCAMResponse`:
+The Flutter app requests this endpoint only when `/v1/predict` returned an
+accepted tomato-leaf detector decision and an accepted disease decision. It
+revalidates the selected file before upload. The multipart field is `file`,
+with the same image limits as `/v1/predict`. The response is a
+`GradCAMResponse`:
 
 | Field | JSON type | Meaning |
 |---|---|---|

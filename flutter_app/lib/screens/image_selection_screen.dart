@@ -150,7 +150,12 @@ class _ImageSelectionScreenState extends State<ImageSelectionScreen> {
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => PredictionResultScreen(result: result),
+          builder: (_) => PredictionResultScreen(
+            result: result,
+            image: image,
+            apiService: service,
+            previewImageProvider: widget.previewImageProvider?.call(image),
+          ),
         ),
       );
     } on ApiException catch (error) {

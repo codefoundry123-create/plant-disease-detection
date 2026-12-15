@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+import 'package:tomatocare_ai/models/prediction_response.dart';
 import 'package:tomatocare_ai/models/selected_image.dart';
 import 'package:tomatocare_ai/services/api/api_service.dart';
 import 'package:tomatocare_ai/services/image/image_validator.dart';
@@ -50,7 +51,10 @@ Map<String, Object?> _prediction({
   String? label = 'early_blight',
 }) {
   final acceptedDetector = detectorStatus == 'accepted';
-  final ranClassifier = acceptedDetector && diseaseStatus != 'not_run';
+  // The backend runs classification whenever the detector accepts the leaf.
+  // For rejected or uncertain detector decisions it skips classification and
+  // all classifier scores and labels must be absent.
+  final ranClassifier = acceptedDetector;
   return {
     'tomato_leaf_detection': {
       'label': acceptedDetector ? 'tomato_leaf' : 'not_tomato_leaf',
@@ -91,6 +95,49 @@ Map<String, Object?> _prediction({
 }
 
 void main() {
+  test('Grad-CAM decoder accepts a PNG and rejects invalid payloads', () async {
+    const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGPUzbNhYGBgYgADAAovANspB1CaAAAAAElFTkSuQmCC';
+    expect((await decodeGradcamPng(png)).take(8), [
+      137,
+      80,
+      78,
+      71,
+      13,
+      10,
+      26,
+      10,
+    ]);
+    for (final value in [
+      '',
+      'not base64',
+      base64Encode([1, 2, 3]),
+    ]) {
+      await expectLater(decodeGradcamPng(value), throwsFormatException);
+    }
+  });
+
+  test(
+    'Grad-CAM eligibility requires accepted detector and disease decisions',
+    () {
+      PredictionResponse parse(Map<String, Object?> json) =>
+          PredictionResponse.fromJson(json);
+      expect(isGradcamEligible(parse(_prediction())), isTrue);
+      expect(
+        isGradcamEligible(parse(_prediction(detectorStatus: 'rejected'))),
+        isFalse,
+      );
+      expect(
+        isGradcamEligible(parse(_prediction(detectorStatus: 'uncertain'))),
+        isFalse,
+      );
+      expect(
+        isGradcamEligible(parse(_prediction(diseaseStatus: 'uncertain'))),
+        isFalse,
+      );
+    },
+  );
+
   late Directory temporaryDirectory;
   late SelectedImage image;
   late ImageValidator validator;
@@ -126,6 +173,166 @@ void main() {
     validator: validator,
     timeouts: timeouts,
   );
+
+  test('gradcam posts revalidated image in multipart field file', () async {
+    const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGPUzbNhYGBgYgADAAovANspB1CaAAAAAElFTkSuQmCC';
+    http.BaseRequest? captured;
+    final service = serviceFor((request) async {
+      captured = request;
+      return _jsonResponse({
+        'status': 'generated',
+        'overlay_png_base64': png,
+        'tomato_leaf_detection_status': 'accepted',
+        'disease_prediction_status': 'accepted',
+        'disease_classification_performed': true,
+      });
+    });
+    final prediction = PredictionResponse.fromJson(_prediction());
+    final result = await service.gradcam(image, prediction);
+    expect(captured, isA<http.MultipartRequest>());
+    expect((captured! as http.MultipartRequest).url.path, '/api/v1/gradcam');
+    expect((captured! as http.MultipartRequest).files.single.field, 'file');
+    expect(result, isA<GradcamGenerated>());
+    expect((result as GradcamGenerated).overlay, isNotEmpty);
+    service.close();
+  });
+
+  test('Grad-CAM maps both intentional skip responses to typed reasons', () async {
+    for (final scenario in [
+      (
+        status: 'skipped_not_tomato_leaf',
+        detector: 'rejected',
+        reason: GradcamSkipReason.detectorRejected,
+      ),
+      (
+        status: 'skipped_uncertain_tomato_leaf',
+        detector: 'uncertain',
+        reason: GradcamSkipReason.detectorUncertain,
+      ),
+    ]) {
+      final service = serviceFor(
+        (_) async => _jsonResponse({
+          'status': scenario.status,
+          'tomato_leaf_detection_status': scenario.detector,
+          'disease_prediction_status': 'not_run',
+          'disease_classification_performed': false,
+          'overlay_png_base64': null,
+        }),
+      );
+      final result = await service.gradcam(
+        image,
+        PredictionResponse.fromJson(_prediction()),
+      );
+      expect(result, isA<GradcamSkipped>());
+      expect((result as GradcamSkipped).reason, scenario.reason);
+      service.close();
+    }
+  });
+
+  test('ineligible predictions skip the Grad-CAM HTTP request', () async {
+    var requestCount = 0;
+    final service = serviceFor((_) async {
+      requestCount++;
+      return _jsonResponse({});
+    });
+    for (final result in [
+      _prediction(detectorStatus: 'rejected'),
+      _prediction(detectorStatus: 'uncertain'),
+      _prediction(diseaseStatus: 'uncertain'),
+    ]) {
+      final gradcamResult = await service.gradcam(
+        image,
+        PredictionResponse.fromJson(result),
+      );
+      expect(gradcamResult, isA<GradcamSkipped>());
+      expect(
+        (gradcamResult as GradcamSkipped).reason,
+        GradcamSkipReason.predictionIneligible,
+      );
+    }
+    expect(requestCount, 0);
+    service.close();
+  });
+
+  test('Grad-CAM HTTP and malformed payload failures are safe API errors', () async {
+    final prediction = PredictionResponse.fromJson(_prediction());
+    final httpFailure = serviceFor(
+      (_) async => _jsonResponse({'error': {'code': 'private'}}, status: 503),
+    );
+    await expectLater(
+      httpFailure.gradcam(image, prediction),
+      throwsA(isA<ApiException>().having(
+        (error) => error.kind,
+        'kind',
+        ApiFailureKind.http,
+      )),
+    );
+    httpFailure.close();
+
+    for (final body in [
+      <String, Object?>{'unexpected': true},
+      <String, Object?>{
+        'status': 'generated',
+        'overlay_png_base64': 'not base64!',
+        'tomato_leaf_detection_status': 'accepted',
+        'disease_prediction_status': 'accepted',
+        'disease_classification_performed': true,
+      },
+      <String, Object?>{
+        'status': 'generated',
+        'overlay_png_base64': base64Encode([1, 2, 3]),
+        'tomato_leaf_detection_status': 'accepted',
+        'disease_prediction_status': 'accepted',
+        'disease_classification_performed': true,
+      },
+    ]) {
+      final malformed = serviceFor((_) async => _jsonResponse(body));
+      await expectLater(
+        malformed.gradcam(image, prediction),
+        throwsA(isA<ApiException>().having(
+          (error) => error.kind,
+          'kind',
+          ApiFailureKind.malformedResponse,
+        )),
+      );
+      malformed.close();
+    }
+  });
+
+  test('Grad-CAM transport failures and timeouts are mapped safely', () async {
+    final prediction = PredictionResponse.fromJson(_prediction());
+    final unavailable = serviceFor(
+      (_) async => throw const SocketException('offline'),
+    );
+    await expectLater(
+      unavailable.gradcam(image, prediction),
+      throwsA(isA<ApiException>().having(
+        (error) => error.kind,
+        'kind',
+        ApiFailureKind.unavailable,
+      )),
+    );
+    unavailable.close();
+
+    final hanging = Completer<http.StreamedResponse>();
+    final timedOut = serviceFor(
+      (_) => hanging.future,
+      timeouts: const ApiTimeouts(
+        connection: Duration(milliseconds: 10),
+        response: Duration(milliseconds: 10),
+      ),
+    );
+    await expectLater(
+      timedOut.gradcam(image, prediction),
+      throwsA(isA<ApiException>().having(
+        (error) => error.kind,
+        'kind',
+        ApiFailureKind.timeout,
+      )),
+    );
+    timedOut.close();
+  });
 
   test(
     'health and readiness parse the actual backend response fields',
